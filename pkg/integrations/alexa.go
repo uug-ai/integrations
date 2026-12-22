@@ -2,7 +2,9 @@ package integrations
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 
 	"github.com/uug-ai/integrations/pkg/message"
@@ -49,21 +51,35 @@ func NewAlexa(opts *AlexaOptions) (*Alexa, error) {
 	return &Alexa{options: &options}, nil
 }
 
-func (alexa *Alexa) Send(message message.Message) bool {
+// alexaURL is Notify Me's endpoint; tests point it at a local server.
+var alexaURL = "https://api.notifymyecho.com/v1/NotifyMe"
 
-	url := "https://api.notifymyecho.com/v1/NotifyMe"
-	notification := message.Body
-	values := map[string]string{"notification": notification, "accessCode": alexa.options.AccessCode}
-	jsonValue, _ := json.Marshal(values)
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonValue))
-	req.Header.Set("Content-Type", "application/json")
+// Send delivers the message body as an Alexa notification and reports whether
+// Notify Me took it.
+func (alexa *Alexa) Send(m message.Message) bool {
+	if err := alexa.SendWithContext(context.Background(), m); err != nil {
+		log.Print(err)
+		return false
+	}
+	return true
+}
 
-	client := &http.Client{}
-	resp, err := client.Do(req)
+// SendWithContext delivers the message body as an Alexa notification. It
+// returns a ProviderStatusError when Notify Me answers with a non-2xx status.
+func (alexa *Alexa) SendWithContext(ctx context.Context, m message.Message) error {
+	payload, err := json.Marshal(map[string]string{"notification": m.Body, "accessCode": alexa.options.AccessCode})
 	if err != nil {
-		panic(err)
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, alexaURL, bytes.NewReader(payload))
+	if err != nil {
+		return withoutURL("alexa", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := providerClient.Do(req)
+	if err != nil {
+		return withoutURL("alexa", err)
 	}
 	defer resp.Body.Close()
-
-	return true
+	return checkStatus("alexa", resp)
 }

@@ -1,6 +1,9 @@
 package integrations
 
 import (
+	"context"
+	"log"
+	"net/http"
 	"strings"
 
 	tgbotapi "gopkg.in/telegram-bot-api.v4"
@@ -57,48 +60,49 @@ func NewTelegram(opts *TelegramOptions) (*Telegram, error) {
 	return &Telegram{options: &options}, nil
 }
 
-func (t *Telegram) Send(message message.Message) bool {
+// telegramTransport carries the Bot API requests; nil is the default
+// transport. Tests replace it to answer locally.
+var telegramTransport http.RoundTripper
 
-	channelName := t.options.Channel //"c1375189391_8694429167782276799"
-	token := t.options.Token         //"592498002:AAHYGK-EEUXV3oFtf3mVUJEPWxCYfNkXdC0"
-
-	// Create a bot with BotFather
-	// /newbot
-	bot, err := tgbotapi.NewBotAPI(token)
-	if err != nil {
+// Send posts the message body, and the first media link, to the channel and
+// reports whether Telegram took it.
+func (t *Telegram) Send(m message.Message) bool {
+	if err := t.SendWithContext(context.Background(), m); err != nil {
+		log.Print(err)
 		return false
 	}
-	bot.Debug = false
-
-	// Get channel id through web interface.
-	// e.g. https://web.telegram.org/#/im?p=c1375189391_8694429167782276799
-	// Provide (private channel): c1375189391_8694429167782276799
-
-	isPrivate := (channelName[:1] == "c")
-	if isPrivate {
-		channelId := strings.Split(channelName, "_")[0]
-		channelName = strings.Replace(channelId, "c", "-100", 1)
-	}
-
-	// Shorten url
-	url := ""
-	if len(message.Media) > 0 {
-		longUrl := message.Media[0].Url
-		url = longUrl
-		//provider := "tinyurl"
-		//shortenedUrl, err := shorturl.Shorten(longUrl, provider)
-		//if err == nil {
-		// url = string(shortenedUrl)
-		//}
-	}
-
-	text := message.Body
-	if url != "" {
-		text = text + "\r\n" + url
-	}
-
-	msg := tgbotapi.NewMessageToChannel(channelName, text)
-	bot.Send(msg)
-
 	return true
+}
+
+// telegramChatName turns a private channel's web id (c<id>_<hash>, as copied
+// from web.telegram.org) into its chat id (-100<id>); other names pass as is.
+func telegramChatName(channel string) string {
+	if strings.HasPrefix(channel, "c") {
+		channelId := strings.Split(channel, "_")[0]
+		return strings.Replace(channelId, "c", "-100", 1)
+	}
+	return channel
+}
+
+// SendWithContext posts the message body, and the first media link, to the
+// channel. Errors never contain the bot token.
+func (t *Telegram) SendWithContext(ctx context.Context, m message.Message) error {
+	text := m.Body
+	if len(m.Media) > 0 && m.Media[0].Url != "" {
+		text = text + "\r\n" + m.Media[0].Url
+	}
+	return runWithContext(ctx, func() error {
+		bot, err := newTelegramBot(t.options.Token)
+		if err != nil {
+			return withoutURL("telegram", err)
+		}
+		_, err = bot.Send(tgbotapi.NewMessageToChannel(telegramChatName(t.options.Channel), text))
+		return withoutURL("telegram", err)
+	})
+}
+
+// newTelegramBot builds the bot with a client that has a timeout.
+// tgbotapi.NewBotAPI would use http.DefaultClient, which has none.
+func newTelegramBot(token string) (*tgbotapi.BotAPI, error) {
+	return tgbotapi.NewBotAPIWithClient(token, &http.Client{Timeout: providerTimeout, Transport: telegramTransport})
 }

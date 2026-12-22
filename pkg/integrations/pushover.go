@@ -1,7 +1,8 @@
 package integrations
 
 import (
-	"fmt"
+	"context"
+	"log"
 
 	pusho "github.com/gregdel/pushover"
 	"github.com/uug-ai/integrations/pkg/message"
@@ -56,21 +57,24 @@ func NewPushover(opts *PushoverOptions) (*Pushover, error) {
 	return &Pushover{options: &options}, nil
 }
 
+// Send delivers the message to the Pushover user or group and reports whether
+// Pushover took it.
 func (pushover *Pushover) Send(m message.Message) bool {
-
-	// Create a new pushover app with a token
-	app := pusho.New(pushover.options.ApiKey)
-
-	// Create a new recipient
-	recipient := pusho.NewRecipient(pushover.options.SendTo)
-
-	// Create the message to send
-	mess := pusho.NewMessage(m.Title + " " + m.Body)
-
-	_, err := app.SendMessage(mess, recipient)
-	if err != nil {
-		fmt.Println(err)
+	if err := pushover.SendWithContext(context.Background(), m); err != nil {
+		log.Print(err)
+		return false
 	}
-
 	return true
+}
+
+// SendWithContext delivers "<title> <body>" to the Pushover user or group,
+// cut to Pushover's 1024-character limit so a long body is not refused.
+func (pushover *Pushover) SendWithContext(ctx context.Context, m message.Message) error {
+	return runWithContext(ctx, func() error {
+		app := pusho.New(pushover.options.ApiKey)
+		recipient := pusho.NewRecipient(pushover.options.SendTo)
+		text := truncateRunes(m.Title+" "+m.Body, pusho.MessageMaxLength)
+		_, err := app.SendMessage(pusho.NewMessage(text), recipient)
+		return withoutURL("pushover", err)
+	})
 }

@@ -1,18 +1,19 @@
 package integrations
 
 import (
-	"fmt"
+	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/uug-ai/integrations/pkg/message"
 )
 
-const twilioAPIBase = "https://api.twilio.com/2010-04-01"
+// twilioAPIBase is Twilio's API; tests point it at a local server.
+var twilioAPIBase = "https://api.twilio.com/2010-04-01"
 
 // SmsOptions configures Sms.
 type SmsOptions struct {
@@ -79,50 +80,75 @@ func NewSms(opts *SmsOptions) (*Sms, error) {
 	return &Sms{options: &options}, nil
 }
 
+// smsMaxLength is the longest body Twilio accepts.
+const smsMaxLength = 1600
+
+// Send texts the message to the configured number and reports whether Twilio
+// took it.
 func (sms *Sms) Send(m message.Message) bool {
-
-	accountSid := sms.options.AccountSID
-	authToken := sms.options.AuthToken
-
-	from := sms.options.From
-	to := sms.options.To
-	message := "This is a test message"
-	if err := sendTwilioSMS(twilioAPIBase, accountSid, authToken, from, to, message); err != nil {
+	if err := sms.SendWithContext(context.Background(), m); err != nil {
 		log.Print(err)
+		return false
 	}
-
 	return true
+}
+
+// SendWithContext texts the message to the configured number: the title, the
+// body and the first media link, each on its own line, cut to Twilio's limit.
+// It returns a ProviderStatusError, with Twilio's error code, when Twilio
+// refuses it.
+func (sms *Sms) SendWithContext(ctx context.Context, m message.Message) error {
+	return sendTwilioSMS(ctx, twilioAPIBase, sms.options.AccountSID, sms.options.AuthToken, sms.options.From, sms.options.To, smsText(m))
+}
+
+// smsText is the text of an SMS for m.
+func smsText(m message.Message) string {
+	lines := []string{}
+	for _, line := range []string{m.Title, m.Body} {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, strings.TrimSpace(line))
+		}
+	}
+	if len(m.Media) > 0 && m.Media[0].Url != "" {
+		lines = append(lines, m.Media[0].Url)
+	}
+	return truncateRunes(strings.Join(lines, "\n"), smsMaxLength)
 }
 
 // sendTwilioSMS posts a message to Twilio's Messages API. It replaces
 // github.com/sfreiberg/gotwilio, which pulled in golang-jwt/jwt v3
-// (GO-2025-3553) and gorilla/schema v1.1.0 (GO-2024-2958).
-func sendTwilioSMS(apiBase, accountSid, authToken, from, to, body string) error {
+// (GO-2025-3553) and gorilla/schema v1.1.0 (GO-2024-2958). A refusal reports
+// the status and Twilio's error code only: Twilio's error message can repeat
+// the phone numbers.
+func sendTwilioSMS(ctx context.Context, apiBase, accountSid, authToken, from, to, body string) error {
 	form := url.Values{}
 	form.Set("From", from)
 	form.Set("To", to)
 	form.Set("Body", body)
 
 	endpoint := apiBase + "/Accounts/" + url.PathEscape(accountSid) + "/Messages.json"
-	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return err
+		return withoutURL("twilio", err)
 	}
 	req.SetBasicAuth(accountSid, authToken)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	client := http.Client{
-		Timeout: 5 * time.Second,
-	}
-	resp, err := client.Do(req)
+	resp, err := providerClient.Do(req)
 	if err != nil {
-		return err
+		return withoutURL("twilio", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("twilio: send sms failed with status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		statusErr := ProviderStatusError{Provider: "twilio", StatusCode: resp.StatusCode}
+		var twilioError struct {
+			Code json.Number `json:"code"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&twilioError) == nil {
+			statusErr.Code = twilioError.Code.String()
+		}
+		return statusErr
 	}
 	return nil
 }
