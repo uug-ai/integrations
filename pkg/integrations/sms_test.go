@@ -1,6 +1,7 @@
 package integrations
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,7 +23,7 @@ func TestSendTwilioSMS(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := sendTwilioSMS(server.URL, "AC123", "secret", "+3200000001", "+3200000002", "hello"); err != nil {
+	if err := sendTwilioSMS(context.Background(), server.URL, "AC123", "secret", "+3200000001", "+3200000002", "hello"); err != nil {
 		t.Fatalf("sendTwilioSMS returned error: %v", err)
 	}
 
@@ -49,7 +50,7 @@ func TestSendTwilioSMSErrorStatus(t *testing.T) {
 	}))
 	defer server.Close()
 
-	err := sendTwilioSMS(server.URL, "AC123", "wrong", "+3200000001", "+3200000002", "hello")
+	err := sendTwilioSMS(context.Background(), server.URL, "AC123", "wrong", "+3200000001", "+3200000002", "hello")
 	if err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("expected 401 error, got %v", err)
 	}
